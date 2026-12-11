@@ -25,3 +25,8 @@ fi
 if [ -d "$HOME/.local/bin" ] ; then
     PATH="$HOME/.local/bin:$PATH"
 fi
+
+
+# Added by Toolbox App
+export PATH="$PATH:/home/NOMBRE_USUARIO_PLACEHOLDER/.local/share/JetBrains/Toolbox/scripts"
+

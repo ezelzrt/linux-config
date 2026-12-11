@@ -16,7 +16,7 @@ C_DIM='\033[2m'
 
 log_section() { echo -e "\n${C_CYAN}${C_BOLD}── $1 ──${C_RESET}"; }
 log_ok()      { echo -e "  ${C_GREEN}✔${C_RESET}  $1"; }
-log_skip()    { echo -e "  ${C_DIM}↷  No encontrado: $1${C_RESET}"; }
+log_skip()    { echo -e "  ${C_DIM}↷  $1${C_RESET}"; }
 log_info()    { echo -e "  ${C_BLUE}→${C_RESET}  $1"; }
 log_warn()    { echo -e "  ${C_YELLOW}⚠${C_RESET}  $1"; }
 log_error()   { echo -e "  ${C_RED}✖${C_RESET}  $1"; }
@@ -59,7 +59,7 @@ remove_dconf_sections() {
   mv "$tmp" "$file"
 }
 
-sanitize_dconf_gsconnect() {
+sanitize_dconf_privacy() {
   local file="$1"
   local mode="${2:-settings}"
   [[ -f "$file" ]] || return
@@ -69,7 +69,14 @@ sanitize_dconf_gsconnect() {
     return
   fi
 
-  remove_dconf_sections "$file" '^shell/extensions/gsconnect($|/)|^desktop/notifications/application/org-gnome-shell-extensions-gsconnect$|^desktop/notifications/application/org-kde-kdeconnect-daemon$'
+  # En gnome-settings.dconf quitamos:
+  # - shell/extensions (ya viven separados en gnome-extensions.dconf, evita duplicación)
+  # - portal/filechooser (rutas locales recientes)
+  # - nm-applet/eap (UUIDs de redes Wi-Fi empresariales)
+  # - deja-dup (metadata de backups)
+  # - desktop/notifications/application (historial de apps/PWAs)
+  # - gsconnect / kdeconnect (dispositivos emparejados)
+  remove_dconf_sections "$file" '^shell/extensions($|/)|^portal/filechooser($|/)|^nm-applet/eap($|/)|^deja-dup($|/)|^desktop/notifications/application($|/)'
 
   sed -i \
     -e "s/, 'gsconnect@andyholmes.github.io'//g" \
@@ -111,17 +118,27 @@ ask_yes_no() {
 copy_if_exists() {
   local source="$1"
   local target="$2"
+  local sanitize="${3:-true}"
   if [[ ! -f "$source" ]]; then
     log_skip "No encontrado: ${C_DIM}$source${C_RESET}"
     return
   fi
+
+  local tmp
+  tmp="$(mktemp)"
+  cp "$source" "$tmp"
+  if [[ "$sanitize" == "true" ]]; then
+    sanitize_username_placeholders_in_file "$tmp"
+  fi
+
   if [[ ! -f "$target" ]]; then
-    cp "$source" "$target"
+    mv "$tmp" "$target"
     log_ok "Guardado: ${C_DIM}$(basename "$target")${C_RESET}"
-  elif diff -q "$source" "$target" >/dev/null 2>&1; then
+  elif diff -q "$tmp" "$target" >/dev/null 2>&1; then
+    rm -f "$tmp"
     log_skip "$(basename "$source") sin cambios"
   else
-    cp "$source" "$target"
+    mv "$tmp" "$target"
     log_ok "Actualizado: ${C_DIM}$(basename "$target")${C_RESET}"
   fi
 }
@@ -129,6 +146,7 @@ copy_if_exists() {
 copy_dir_if_exists() {
   local source="$1"
   local target="$2"
+  local sanitize="${3:-true}"
 
   if [[ ! -d "$source" ]]; then
     log_skip "${C_DIM}$source${C_RESET}"
@@ -137,14 +155,27 @@ copy_dir_if_exists() {
 
   mkdir -p "$(dirname "$target")"
 
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  cp -a "$source/." "$tmp_dir/"
+  find "$tmp_dir" -type f \( -name '*.bak' -o -name '*.bak.*' -o -name '*.tmp' \) -delete
+  if [[ "$sanitize" == "true" ]]; then
+    sanitize_username_placeholders_in_dir "$tmp_dir"
+  fi
+
   if [[ ! -d "$target" ]]; then
-    cp -a "$source" "$target"
+    mkdir -p "$target"
+    cp -a "$tmp_dir/." "$target/"
+    rm -rf "$tmp_dir"
     log_ok "Guardado dir: ${C_DIM}$(basename "$target")${C_RESET}"
-  elif diff -qr "$source" "$target" >/dev/null 2>&1; then
+  elif diff -qr "$tmp_dir" "$target" >/dev/null 2>&1; then
+    rm -rf "$tmp_dir"
     log_skip "$(basename "$source") sin cambios"
   else
     rm -rf "$target"
-    cp -a "$source" "$target"
+    mkdir -p "$target"
+    cp -a "$tmp_dir/." "$target/"
+    rm -rf "$tmp_dir"
     log_ok "Actualizado dir: ${C_DIM}$(basename "$target")${C_RESET}"
   fi
 }
@@ -252,17 +283,20 @@ backup_dotfiles() {
   copy_if_exists "$HOME/.config/starship.toml" "$dotconfig_dir/starship.toml"
   copy_if_exists "$HOME/.config/starship_gnome.toml" "$dotconfig_dir/starship_gnome.toml"
   copy_dir_if_exists "$HOME/.config/kitty" "$dotconfig_dir/kitty"
+  copy_dir_if_exists "$HOME/.config/fastfetch" "$dotconfig_dir/fastfetch"
   copy_if_exists "$HOME/.config/xdg-terminals.list" "$dotconfig_dir/xdg-terminals.list"
   copy_dir_if_exists "$HOME/.zsh_funcs" "$dotfiles_dir/.zsh_funcs"
+}
 
-  sanitize_username_placeholders_in_file "$dotfiles_dir/.zshrc"
-  sanitize_username_placeholders_in_file "$dotfiles_dir/.bashrc"
-  sanitize_username_placeholders_in_file "$dotfiles_dir/.profile"
-  sanitize_username_placeholders_in_file "$dotconfig_dir/starship.toml"
-  sanitize_username_placeholders_in_file "$dotconfig_dir/starship_gnome.toml"
-  sanitize_username_placeholders_in_file "$dotconfig_dir/xdg-terminals.list"
-  sanitize_username_placeholders_in_dir "$dotfiles_dir/.zsh_funcs"
-  sanitize_username_placeholders_in_dir "$dotconfig_dir/kitty"
+detect_monitor_id() {
+  local mon=""
+  if command -v gnome-randr >/dev/null 2>&1; then
+    mon="$(gnome-randr 2>/dev/null | awk '/^[A-Za-z0-9-]+ connected/{print $1; exit}' || true)"
+  fi
+  if [[ -z "$mon" ]] && command -v xrandr >/dev/null 2>&1; then
+    mon="$(xrandr --query 2>/dev/null | awk '/ connected( primary)?/ && $1 !~ /^XWAYLAND/{print $1; exit}' || true)"
+  fi
+  echo "$mon"
 }
 
 backup_dconf() {
@@ -276,15 +310,14 @@ backup_dconf() {
 
   # ── Detectar monitor principal ─────────────────────────────────────────────
   local monitor_id=""
-  if command -v xrandr >/dev/null 2>&1; then
-    monitor_id=$(xrandr --query 2>/dev/null | awk '/ connected( primary)?/ {print $1; exit}')
-  fi
+  monitor_id="$(detect_monitor_id || true)"
 
   local -a sed_args=(-e "s|$HOME|HOME_PLACEHOLDER|g")
   if [[ -n "$monitor_id" ]]; then
     log_info "Monitor detectado para sanitizar: ${C_BOLD}$monitor_id${C_RESET}"
-    sed_args+=(-e "s|$monitor_id|MONITOR_PLACEHOLDER|g")
+    # Primero el patrón más específico (connector), luego el genérico
     sed_args+=(-e "s|preferred-monitor-by-connector='$monitor_id'|preferred-monitor-by-connector='CONNECTOR_PLACEHOLDER'|g")
+    sed_args+=(-e "s|$monitor_id|MONITOR_PLACEHOLDER|g")
   else
     log_warn "No se pudo detectar el monitor. El backup puede contener IDs específicos de hardware."
   fi
@@ -295,7 +328,7 @@ backup_dconf() {
     > "$dconf_dir/gnome-settings.dconf"
 
   sanitize_username_placeholders_in_file "$dconf_dir/gnome-settings.dconf"
-  sanitize_dconf_gsconnect "$dconf_dir/gnome-settings.dconf" "settings"
+  sanitize_dconf_privacy "$dconf_dir/gnome-settings.dconf" "settings"
 
   log_ok "Guardado: profiles/$profile_name/dconf/gnome-settings.dconf"
 
@@ -304,7 +337,7 @@ backup_dconf() {
     > "$dconf_dir/gnome-extensions.dconf"
 
   sanitize_username_placeholders_in_file "$dconf_dir/gnome-extensions.dconf"
-  sanitize_dconf_gsconnect "$dconf_dir/gnome-extensions.dconf" "extensions"
+  sanitize_dconf_privacy "$dconf_dir/gnome-extensions.dconf" "extensions"
 
   log_ok "Guardado: profiles/$profile_name/dconf/gnome-extensions.dconf"
 
@@ -334,15 +367,54 @@ backup_dconf() {
   fi
 }
 
+backup_gitconfig() {
+  log_section "Backup .gitconfig"
+  local src="$HOME/.gitconfig"
+  local dst="$ROOT_DIR/dotfiles/git/.gitconfig"
+
+  if [[ ! -f "$src" ]]; then
+    log_skip "No encontrado: ${C_DIM}$src${C_RESET}"
+    return
+  fi
+
+  mkdir -p "$(dirname "$dst")"
+  local tmp
+  tmp="$(mktemp)"
+  # Reemplazar $HOME/ por ~/ para portabilidad sin filtrar usuario y omitir excludesfile local
+  sed -e "s|$HOME/|~/|g" "$src" > "$tmp"
+
+  if [[ ! -f "$dst" ]]; then
+    mv "$tmp" "$dst"
+    log_ok "Guardado: ${C_DIM}.gitconfig${C_RESET}"
+  elif diff -q "$tmp" "$dst" >/dev/null 2>&1; then
+    rm -f "$tmp"
+    log_skip ".gitconfig sin cambios"
+  else
+    mv "$tmp" "$dst"
+    log_ok "Actualizado: ${C_DIM}.gitconfig${C_RESET}"
+  fi
+}
+
 commit_and_push() {
   log_section "Git commit / push"
   cd "$ROOT_DIR"
-  git add .
 
-  if git diff --cached --quiet; then
+  echo -e "\n  ${C_BOLD}Estado actual del repositorio:${C_RESET}"
+  git status -s
+  echo ""
+  git diff --stat
+
+  if [[ -z "$(git status --porcelain)" ]]; then
     log_info "No hay cambios para commit."
     return
   fi
+
+  if ! ask_yes_no "¿Revisaste los archivos modificados y querés hacer stage + commit?" "Y"; then
+    log_info "Commit cancelado. Revisá los cambios con 'git diff'."
+    return
+  fi
+
+  git add -A
 
   local default_msg="backup: dotfiles + dconf $(date +%Y-%m-%d_%H-%M-%S)"
   echo -en "  ${C_BOLD}?${C_RESET}  Mensaje de commit ${C_DIM}[$default_msg]${C_RESET}: "
@@ -361,23 +433,48 @@ commit_and_push() {
 }
 
 main() {
+  local cli_profile=""
+  local skip_commit=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --profile)
+        cli_profile="${2:-}"
+        shift 2
+        ;;
+      --no-commit)
+        skip_commit=1
+        shift
+        ;;
+      *)
+        log_error "Argumento desconocido: $1"
+        exit 1
+        ;;
+    esac
+  done
+
   echo -e "\n${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
   echo -e "${C_CYAN}${C_BOLD}   Backup Configs${C_RESET}"
   echo -e "${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
 
   local profile_name
-  profile_name="$(select_or_create_profile)"
+  if [[ -n "$cli_profile" ]]; then
+    profile_name="$cli_profile"
+    log_info "Perfil especificado por CLI: ${C_BOLD}$profile_name${C_RESET}"
+  else
+    profile_name="$(select_or_create_profile)"
+  fi
 
   backup_dotfiles "$profile_name"
   backup_dconf "$profile_name"
+  backup_gitconfig
 
-  # .gitconfig es global (no por perfil)
-  log_section "Backup .gitconfig"
-  mkdir -p "$ROOT_DIR/dotfiles/git"
-  copy_if_exists "$HOME/.gitconfig" "$ROOT_DIR/dotfiles/git/.gitconfig"
-
-  if ask_yes_no "¿Hacer commit y/o push en este repo?" "Y"; then
-    commit_and_push
+  if (( skip_commit == 0 )); then
+    if ask_yes_no "¿Hacer commit y/o push en este repo?" "Y"; then
+      commit_and_push
+    fi
+  else
+    log_info "Modo --no-commit activo. Revisá con 'git status' y 'git diff'."
   fi
 
   echo -e "\n${C_GREEN}${C_BOLD}✔ Backup finalizado.${C_RESET}\n"

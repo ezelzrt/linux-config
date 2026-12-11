@@ -59,6 +59,8 @@ install_apt_packages() {
     jq
     htop
     tree
+    gh
+    fastfetch
     net-tools
     wireshark
     gnome-tweaks
@@ -72,7 +74,7 @@ install_apt_packages() {
 
   if ask_yes_no "¿Instalar paquetes base con apt?" "Y"; then
     sudo apt update -q
-    sudo apt install -y "${packages[@]}"
+    sudo DEBIAN_FRONTEND=noninteractive apt install -y "${packages[@]}"
     log_ok "Paquetes base instalados."
   fi
 }
@@ -293,8 +295,11 @@ install_nvm_node() {
 
   export NVM_DIR="$HOME/.nvm"
   if [[ ! -d "$NVM_DIR" ]]; then
-    log_info "Instalando NVM v0.40.3..."
-    curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash
+    local nvm_tag
+    nvm_tag="$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest 2>/dev/null | jq -r '.tag_name // empty' || true)"
+    nvm_tag="${nvm_tag:-v0.40.3}"
+    log_info "Instalando NVM ${nvm_tag}..."
+    curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_tag}/install.sh" | bash
     log_ok "NVM instalado."
   else
     log_skip "NVM"
@@ -316,6 +321,49 @@ install_nvm_node() {
   nvm alias default 'lts/*'
   nvm use --lts
   set -u
+}
+
+install_uv() {
+  log_section "uv (Python package & project manager)"
+  if ! ask_yes_no "¿Instalar uv / uvx?" "Y"; then
+    return
+  fi
+
+  if command -v uv >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/uv" ]]; then
+    log_skip "uv"
+    return
+  fi
+
+  log_info "Instalando uv..."
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  log_ok "uv instalado."
+}
+
+install_go() {
+  log_section "Go (Golang)"
+  if ! ask_yes_no "¿Instalar Go (último release oficial en /usr/local/go)?" "N"; then
+    return
+  fi
+
+  if command -v go >/dev/null 2>&1 || [[ -x "/usr/local/go/bin/go" ]]; then
+    log_skip "Go ($("/usr/local/go/bin/go" version 2>/dev/null || go version))"
+    return
+  fi
+
+  local go_ver
+  go_ver="$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n 1)"
+  if [[ -z "$go_ver" ]]; then
+    log_error "No se pudo obtener la última versión de Go."
+    return 1
+  fi
+
+  local tmp_tar="/tmp/${go_ver}.linux-amd64.tar.gz"
+  log_info "Descargando ${go_ver}..."
+  curl -fL "https://go.dev/dl/${go_ver}.linux-amd64.tar.gz" -o "$tmp_tar"
+  sudo rm -rf /usr/local/go
+  sudo tar -C /usr/local -xzf "$tmp_tar"
+  rm -f "$tmp_tar"
+  log_ok "Go instalado en /usr/local/go (${go_ver})."
 }
 
 install_google_chrome() {
@@ -393,20 +441,22 @@ install_vscode() {
 
 install_slack() {
   log_section "Slack"
-  if ! ask_yes_no "¿Instalar Slack?" "Y"; then
+  if ! ask_yes_no "¿Instalar Slack (vía Snap)?" "N"; then
     return
   fi
 
-  if command -v slack >/dev/null 2>&1; then
+  if command -v slack >/dev/null 2>&1 || snap list slack >/dev/null 2>&1; then
     log_skip "Slack"
     return
   fi
 
-  log_info "Descargando Slack..."
-  wget -q -O /tmp/slack-desktop.deb \
-    https://downloads.slack-edge.com/releases/linux/4.41.104/prod/x64/slack-desktop-4.41.104-amd64.deb
-  sudo apt install -y /tmp/slack-desktop.deb
-  rm /tmp/slack-desktop.deb
+  if ! command -v snap >/dev/null 2>&1; then
+    sudo apt update -q
+    sudo apt install -y snapd
+  fi
+
+  log_info "Instalando Slack..."
+  sudo snap install slack
   log_ok "Slack instalado."
 }
 
@@ -430,7 +480,7 @@ install_zoom() {
 
 install_snap_apps() {
   log_section "Apps Snap (Discord, Postman, Spotify)"
-  if ! ask_yes_no "¿Instalar aplicaciones por Snap (Discord, Postman, Spotify)?" "Y"; then
+  if ! ask_yes_no "¿Configurar aplicaciones por Snap (Discord, Postman, Spotify)?" "Y"; then
     return
   fi
 
@@ -441,46 +491,244 @@ install_snap_apps() {
     log_ok "snapd instalado."
   fi
 
-  if ! snap list discord >/dev/null 2>&1; then
-    log_info "Instalando Discord..."
-    sudo snap install discord
-    log_ok "Discord instalado."
-  else
-    log_skip "Discord"
+  if ask_yes_no "¿Instalar Discord?" "Y"; then
+    if ! snap list discord >/dev/null 2>&1; then
+      log_info "Instalando Discord..."
+      sudo snap install discord
+      log_ok "Discord instalado."
+    else
+      log_skip "Discord"
+    fi
   fi
 
-  if ! snap list postman >/dev/null 2>&1; then
-    log_info "Instalando Postman..."
-    sudo snap install postman --classic
-    log_ok "Postman instalado."
-  else
-    log_skip "Postman"
+  if ask_yes_no "¿Instalar Postman?" "N"; then
+    if ! snap list postman >/dev/null 2>&1; then
+      log_info "Instalando Postman..."
+      sudo snap install postman --classic
+      log_ok "Postman instalado."
+    else
+      log_skip "Postman"
+    fi
   fi
 
-  if ! snap list spotify >/dev/null 2>&1; then
-    log_info "Instalando Spotify..."
-    sudo snap install spotify
-    log_ok "Spotify instalado."
-  else
-    log_skip "Spotify"
+  if ask_yes_no "¿Instalar Spotify?" "Y"; then
+    if ! snap list spotify >/dev/null 2>&1; then
+      log_info "Instalando Spotify..."
+      sudo snap install spotify
+      log_ok "Spotify instalado."
+    else
+      log_skip "Spotify"
+    fi
   fi
 }
 
+install_claude_cli() {
+  log_section "Claude Code CLI"
+  if ! ask_yes_no "¿Instalar Claude Code CLI?" "Y"; then
+    return
+  fi
+
+  if command -v claude >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/claude" ]]; then
+    log_skip "Claude Code CLI"
+    return
+  fi
+
+  log_info "Instalando Claude Code CLI..."
+  curl -fsSL https://claude.ai/install.sh | bash
+  log_ok "Claude Code CLI instalado."
+}
+
+install_claude_desktop() {
+  log_section "Claude Desktop"
+  if ! ask_yes_no "¿Instalar Claude Desktop (repo APT oficial)?" "Y"; then
+    return
+  fi
+
+  if dpkg -s claude-desktop >/dev/null 2>&1; then
+    log_skip "Claude Desktop"
+    return
+  fi
+
+  log_info "Configurando repo oficial de Claude Desktop..."
+  sudo install -m 0755 -d /usr/share/keyrings
+  sudo curl -fsSLo /usr/share/keyrings/claude-desktop-archive-keyring.asc \
+    https://downloads.claude.ai/claude-desktop/key.asc
+  sudo tee /etc/apt/sources.list.d/claude-desktop.sources > /dev/null <<'EOF'
+Types: deb
+URIs: https://downloads.claude.ai/claude-desktop/apt/stable
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /usr/share/keyrings/claude-desktop-archive-keyring.asc
+EOF
+  sudo apt update -q
+  sudo apt install -y claude-desktop
+  log_ok "Claude Desktop instalado."
+}
+
 install_opencode() {
-  log_section "OpenCode"
-  if ! ask_yes_no "¿Instalar OpenCode (AI coding agent)?" "Y"; then
+  log_section "OpenCode (CLI + Desktop App)"
+
+  if ask_yes_no "¿Instalar OpenCode CLI?" "Y"; then
+    if command -v opencode >/dev/null 2>&1 || [[ -x "$HOME/.opencode/bin/opencode" ]]; then
+      log_skip "OpenCode CLI"
+    else
+      log_info "Instalando OpenCode CLI..."
+      curl -fsSL https://opencode.ai/install | bash
+      log_ok "OpenCode CLI instalado."
+    fi
+  fi
+
+  if ask_yes_no "¿Instalar OpenCode Desktop App (.deb oficial)?" "Y"; then
+    if dpkg -s opencode-desktop >/dev/null 2>&1 || [[ -x "$HOME/.local/opt/opencode-desktop/AppRun" ]]; then
+      log_skip "OpenCode Desktop"
+    else
+      local asset_url
+      asset_url="$(curl -fsSL https://api.github.com/repos/anomalyco/opencode/releases/latest \
+        | jq -r '[.assets[] | select(.name | test("opencode-desktop-linux-amd64\\.deb$"))][0].browser_download_url')"
+      if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
+        log_warn "No se encontró el .deb de OpenCode Desktop en el último release."
+        log_info "Descargalo manualmente desde: https://opencode.ai/download"
+      else
+        local tmp_deb="/tmp/opencode-desktop-amd64.deb"
+        log_info "Descargando OpenCode Desktop..."
+        curl -fL "$asset_url" -o "$tmp_deb"
+        sudo apt install -y "$tmp_deb"
+        rm -f "$tmp_deb"
+        log_ok "OpenCode Desktop instalado."
+      fi
+    fi
+  fi
+}
+
+install_antigravity() {
+  log_section "Antigravity"
+  if ! ask_yes_no "¿Instalar Antigravity?" "Y"; then
     return
   fi
 
-  if command -v opencode >/dev/null 2>&1; then
-    log_skip "OpenCode"
+  if command -v antigravity >/dev/null 2>&1 || [[ -x "$HOME/.local/opt/Antigravity/antigravity" ]]; then
+    log_skip "Antigravity"
     return
   fi
 
-  log_info "Instalando OpenCode..."
-  curl -fsSL https://opencode.ai/install | bash
-  log_ok "OpenCode instalado."
-  log_info "Ejecutá 'opencode' en tu proyecto para comenzar."
+  log_info "Antigravity se distribuye desde su sitio oficial (tarball / instalador)."
+  log_info "Descargalo desde: https://antigravity.google/download"
+  log_info "Extraelo en ~/.local/opt/Antigravity y creá ~/.local/share/applications/antigravity.desktop"
+}
+
+install_flatpak_apps() {
+  log_section "Flatpak (Heroic Games Launcher)"
+  if ! ask_yes_no "¿Configurar Flatpak + Flathub (Heroic Games Launcher)?" "N"; then
+    return
+  fi
+
+  if ! command -v flatpak >/dev/null 2>&1; then
+    log_info "Instalando flatpak..."
+    sudo apt update -q
+    sudo apt install -y flatpak
+    log_ok "flatpak instalado."
+  fi
+
+  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+  if ask_yes_no "¿Instalar Heroic Games Launcher?" "Y"; then
+    if flatpak info com.heroicgameslauncher.hgl >/dev/null 2>&1; then
+      log_skip "Heroic Games Launcher"
+    else
+      flatpak install -y flathub com.heroicgameslauncher.hgl
+      log_ok "Heroic Games Launcher instalado."
+    fi
+  fi
+}
+
+install_steam() {
+  log_section "Steam"
+  if ! ask_yes_no "¿Instalar Steam?" "N"; then
+    return
+  fi
+
+  if command -v steam >/dev/null 2>&1 || dpkg -s steam-installer >/dev/null 2>&1; then
+    log_skip "Steam"
+    return
+  fi
+
+  log_info "Habilitando arquitectura i386 e instalando Steam..."
+  sudo dpkg --add-architecture i386
+  sudo apt update -q
+  sudo apt install -y steam-installer
+  log_ok "Steam instalado."
+}
+
+install_mesen() {
+  log_section "Mesen (Emulador NES/SNES/GB/GBA/PCE/SMS)"
+  if ! ask_yes_no "¿Instalar Mesen (último release binario de Mesen2)?" "N"; then
+    return
+  fi
+
+  local opt_dir="$HOME/.local/opt/Mesen"
+  if [[ -x "$opt_dir/Mesen" ]]; then
+    log_skip "Mesen"
+    return
+  fi
+
+  local asset_url
+  asset_url="$(curl -fsSL https://api.github.com/repos/SourMesen/Mesen2/releases/latest \
+    | jq -r '[.assets[] | select(.name | test("Linux_x64\\.zip$"))][0].browser_download_url')"
+
+  if [[ -z "$asset_url" || "$asset_url" == "null" ]]; then
+    log_error "No se encontró el asset Linux_x64.zip en el último release de Mesen2."
+    return 1
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  log_info "Descargando Mesen..."
+  curl -fL "$asset_url" -o "$tmp_dir/mesen.zip"
+  mkdir -p "$opt_dir" "$HOME/.local/bin" "$HOME/.local/share/applications"
+  unzip -qo "$tmp_dir/mesen.zip" -d "$opt_dir"
+  chmod +x "$opt_dir/Mesen"
+  ln -sfn "$opt_dir/Mesen" "$HOME/.local/bin/mesen"
+
+  cat > "$HOME/.local/share/applications/mesen.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Mesen
+Comment=Emulador NES/SNES/GB/GBA/PCE/SMS
+Exec=$opt_dir/Mesen %f
+Terminal=false
+Categories=Game;Emulator;
+EOF
+
+  rm -rf "$tmp_dir"
+  log_ok "Mesen instalado en ~/.local/opt/Mesen (symlink ~/.local/bin/mesen)."
+}
+
+install_netbird() {
+  log_section "NetBird (VPN)"
+  if ! ask_yes_no "¿Instalar NetBird + NetBird UI?" "N"; then
+    return
+  fi
+
+  if command -v netbird >/dev/null 2>&1; then
+    log_skip "NetBird"
+    return
+  fi
+
+  log_info "Instalando NetBird..."
+  sudo install -m 0755 -d /usr/share/keyrings
+  curl -fsSL https://pkgs.netbird.io/debian/public.key \
+    | sudo gpg --dearmor -o /usr/share/keyrings/netbird-archive-keyring.gpg
+  sudo tee /etc/apt/sources.list.d/netbird.sources > /dev/null <<'EOF'
+Types: deb
+URIs: https://pkgs.netbird.io/debian
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/netbird-archive-keyring.gpg
+EOF
+  sudo apt update -q
+  sudo apt install -y netbird netbird-ui
+  log_ok "NetBird instalado."
 }
 
 setup_git_profile() {
@@ -569,13 +817,22 @@ main() {
   install_rustup
   install_docker
   install_nvm_node
+  install_uv
+  install_go
   install_google_chrome
   install_bruno
   install_vscode
   install_slack
   install_zoom
   install_snap_apps
+  install_claude_cli
+  install_claude_desktop
   install_opencode
+  install_antigravity
+  install_flatpak_apps
+  install_steam
+  install_mesen
+  install_netbird
   setup_git_profile
   setup_dualboot_time_sync
   setup_corectrl

@@ -1,3 +1,5 @@
+*.bak
 *.bak.*
 *.local
+*.tmp
 .DS_Store

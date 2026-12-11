@@ -139,6 +139,10 @@ is_kitty_installed() {
   has_cmd kitty || [[ -x "$HOME/.local/kitty.app/bin/kitty" ]]
 }
 
+is_fastfetch_installed() {
+  has_cmd fastfetch
+}
+
 can_apply_gnome_dconf() {
   has_cmd dconf && (has_cmd gnome-shell || [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* || "${XDG_CURRENT_DESKTOP:-}" == *ubuntu* || "${DESKTOP_SESSION:-}" == *gnome* || "${DESKTOP_SESSION:-}" == *ubuntu* ]])
 }
@@ -156,14 +160,14 @@ select_profile() {
     done < <(find "$profiles_dir" -mindepth 1 -maxdepth 1 -type d -print0 | sort -z)
   fi
 
-  log_section "Selección de perfil"
+  log_section "Selección de perfil" >&2
 
   if [[ ${#existing[@]} -eq 0 ]]; then
     if [[ -d "$ROOT_DIR/profiles/default" ]]; then
-      log_warn "No hay perfiles. Usando perfil por defecto (profiles/default/)."
+      log_warn "No hay perfiles. Usando perfil por defecto (profiles/default/)." >&2
       echo "$ROOT_DIR/profiles/default"
     else
-      log_error "No hay perfiles ni configuración por defecto."
+      log_error "No hay perfiles ni configuración por defecto." >&2
       echo ""
     fi
     return
@@ -171,7 +175,7 @@ select_profile() {
 
   if [[ ${#existing[@]} -eq 1 ]]; then
     local auto="${existing[0]}"
-    log_info "Perfil único encontrado: ${C_BOLD}$(basename "$auto")${C_RESET}. Usando automáticamente."
+    log_info "Perfil único encontrado: ${C_BOLD}$(basename "$auto")${C_RESET}. Usando automáticamente." >&2
     echo "$auto"
     return
   fi
@@ -190,7 +194,7 @@ select_profile() {
       local idx=$(( answer - 1 ))
       if (( idx >= 0 && idx < ${#existing[@]} )); then
         local chosen="${existing[$idx]}"
-        log_info "Perfil seleccionado: ${C_BOLD}$(basename "$chosen")${C_RESET}"
+        log_info "Perfil seleccionado: ${C_BOLD}$(basename "$chosen")${C_RESET}" >&2
         echo "$chosen"
         return
       fi
@@ -316,7 +320,7 @@ apply_terminal_dotfiles() {
     return
   fi
 
-  if ! ask_yes_no "[TERMINAL] ¿Aplicar dotfiles del perfil $(basename "$profile_dir")? (.zshrc, .bashrc, .profile, kitty, xdg-terminals.list, .zsh_funcs)" "Y"; then
+  if ! ask_yes_no "[TERMINAL] ¿Aplicar dotfiles del perfil $(basename "$profile_dir")? (.zshrc, .bashrc, .profile, kitty, fastfetch, xdg-terminals.list, .zsh_funcs)" "Y"; then
     return
   fi
 
@@ -350,6 +354,10 @@ apply_terminal_dotfiles() {
   else
     log_info "Kitty no está instalado. Se omiten kitty/ y xdg-terminals.list"
   fi
+
+  if is_fastfetch_installed && [[ -d "$dotfiles_src/.config/fastfetch" ]]; then
+    copy_dotdir "$dotfiles_src/.config/fastfetch" "$HOME/.config/fastfetch"
+  fi
 }
 
 apply_terminal_prompt_config() {
@@ -368,10 +376,9 @@ apply_terminal_prompt_config() {
     return
   fi
 
-  local starship_src starship_gnome_src legacy_p10k_src
+  local starship_src starship_gnome_src
   starship_src="$(resolve_profile_file "$profile_dir" "dotfiles/.config/starship.toml")"
   starship_gnome_src="$(resolve_profile_file "$profile_dir" "dotfiles/.config/starship_gnome.toml")"
-  legacy_p10k_src="$(resolve_profile_file "$profile_dir" "dotfiles/.p10k.zsh")"
 
   if ! is_starship_installed; then
     log_info "Starship no está instalado. Se omite configuración de prompt del perfil."
@@ -398,21 +405,17 @@ apply_terminal_prompt_config() {
   fi
 
   log_warn "No se encontró dotfiles/.config/starship.toml en el perfil ni fallback default."
-
-  if [[ -n "$legacy_p10k_src" ]]; then
-    if ask_yes_no "[TERMINAL][LEGACY] ¿Aplicar configuración Powerlevel10k (.p10k.zsh) como fallback temporal?" "Y"; then
-      copy_dotfile "$legacy_p10k_src" "$HOME/.p10k.zsh"
-      log_warn "Fallback legacy aplicado (.p10k.zsh)."
-    fi
-  else
-    log_warn "Tampoco se encontró .p10k.zsh. El prompt quedará según la shell actual."
-  fi
 }
 
 detect_monitor_id() {
-  if command -v xrandr >/dev/null 2>&1; then
-    xrandr --query 2>/dev/null | awk '/ connected( primary)?/{print $1; exit}'
+  local mon=""
+  if command -v gnome-randr >/dev/null 2>&1; then
+    mon="$(gnome-randr 2>/dev/null | awk '/^[A-Za-z0-9-]+ connected/{print $1; exit}' || true)"
   fi
+  if [[ -z "$mon" ]] && command -v xrandr >/dev/null 2>&1; then
+    mon="$(xrandr --query 2>/dev/null | awk '/ connected( primary)?/ && $1 !~ /^XWAYLAND/{print $1; exit}' || true)"
+  fi
+  echo "$mon"
 }
 
 copy_profile_images() {
@@ -648,8 +651,8 @@ main() {
   apply_terminal_dotfiles "$profile_dir"
   apply_terminal_prompt_config "$profile_dir"
   apply_gnome_base_config "$profile_dir"
-  apply_gnome_extensions_config "$profile_dir"
   install_gnome_extensions "$profile_dir"
+  apply_gnome_extensions_config "$profile_dir"
 
   echo -e "\n${C_GREEN}${C_BOLD}✔ Setup shell/UI finalizado.${C_RESET}\n"
 }
