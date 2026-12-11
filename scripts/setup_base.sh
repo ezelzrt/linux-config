@@ -20,6 +20,50 @@ log_info()    { echo -e "  ${C_BLUE}→${C_RESET}  $1"; }
 log_warn()    { echo -e "  ${C_YELLOW}⚠${C_RESET}  $1"; }
 log_error()   { echo -e "  ${C_RED}✖${C_RESET}  $1"; }
 
+declare -a PENDING_NOTES=()
+SUDO_KEEPALIVE_PID=""
+
+add_note() {
+  local note="$1"
+  local existing
+  for existing in "${PENDING_NOTES[@]+"${PENDING_NOTES[@]}"}"; do
+    [[ "$existing" == "$note" ]] && return
+  done
+  PENDING_NOTES+=("$note")
+}
+
+print_pending_notes() {
+  if [[ ${#PENDING_NOTES[@]} -eq 0 ]]; then
+    return
+  fi
+  echo -e "\n${C_YELLOW}${C_BOLD}── Próximos pasos manuales ──${C_RESET}"
+  local note
+  for note in "${PENDING_NOTES[@]}"; do
+    echo -e "  ${C_YELLOW}•${C_RESET}  $note"
+  done
+}
+
+start_sudo_keepalive() {
+  [[ -n "$SUDO_KEEPALIVE_PID" ]] && return
+  log_info "Solicitando permisos de administrador (se mantienen activos durante el setup)..."
+  sudo -v
+  (
+    while true; do
+      sudo -n true
+      sleep 50
+      kill -0 "$$" 2>/dev/null || exit
+    done
+  ) 2>/dev/null &
+  SUDO_KEEPALIVE_PID=$!
+}
+
+cleanup() {
+  if [[ -n "$SUDO_KEEPALIVE_PID" ]]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
 ask_yes_no() {
   local prompt="$1"
   local default="${2:-Y}"
@@ -76,6 +120,7 @@ install_apt_packages() {
     sudo apt update -q
     sudo DEBIAN_FRONTEND=noninteractive apt install -y "${packages[@]}"
     log_ok "Paquetes base instalados."
+    add_note "Autenticar GitHub CLI: gh auth login"
   fi
 }
 
@@ -284,6 +329,7 @@ install_docker() {
     sudo groupadd docker 2>/dev/null || true
     sudo usermod -aG docker "$USER"
     log_warn "Cerrá y volvé a abrir sesión para activar el grupo docker."
+    add_note "Cerrar y volver a abrir sesión para activar el grupo docker"
   fi
 }
 
@@ -437,6 +483,7 @@ install_vscode() {
   sudo apt install -y code
   log_ok "VS Code instalado."
   log_warn "Iniciá sesión en VS Code para sincronizar extensiones y configuración."
+  add_note "Iniciar sesión en VS Code para sincronizar extensiones y configuración"
 }
 
 install_slack() {
@@ -615,6 +662,7 @@ install_antigravity() {
   log_info "Antigravity se distribuye desde su sitio oficial (tarball / instalador)."
   log_info "Descargalo desde: https://antigravity.google/download"
   log_info "Extraelo en ~/.local/opt/Antigravity y creá ~/.local/share/applications/antigravity.desktop"
+  add_note "Descargar e instalar Antigravity desde https://antigravity.google/download"
 }
 
 install_flatpak_apps() {
@@ -800,16 +848,13 @@ EOF
   if [[ -f "$ROOT_DIR/configs/profile_coreCtrl_RX580.ccpro" ]]; then
     log_warn "Perfil detectado: $ROOT_DIR/configs/profile_coreCtrl_RX580.ccpro"
     log_warn "Importalo manualmente: CoreCtrl → Profiles → Import profile"
+    add_note "Importar perfil CoreCtrl: CoreCtrl → Profiles → Import profile ($ROOT_DIR/configs/profile_coreCtrl_RX580.ccpro)"
   else
     log_warn "No se encontró profile_coreCtrl_RX580.ccpro en $ROOT_DIR/configs"
   fi
 }
 
-main() {
-  echo -e "\n${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
-  echo -e "${C_CYAN}${C_BOLD}   Setup Base${C_RESET}"
-  echo -e "${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
-
+run_core_dev() {
   install_apt_packages
   install_kitty
   install_yazi
@@ -819,25 +864,100 @@ main() {
   install_nvm_node
   install_uv
   install_go
+  setup_git_profile
+}
+
+run_desktop_apps() {
   install_google_chrome
   install_bruno
   install_vscode
   install_slack
   install_zoom
   install_snap_apps
+}
+
+run_ai_tools() {
   install_claude_cli
   install_claude_desktop
   install_opencode
   install_antigravity
+}
+
+run_gaming_extras() {
   install_flatpak_apps
   install_steam
   install_mesen
   install_netbird
-  setup_git_profile
   setup_dualboot_time_sync
   setup_corectrl
+}
 
-  echo -e "\n${C_GREEN}${C_BOLD}✔ Setup base finalizado.${C_RESET}\n"
+show_base_menu() {
+  cat <<'EOF'
+
+────────────────── Setup Base ──────────────────
+1) Core & Dev (apt, Kitty, Yazi, Docker, NVM, uv, Go, Git)
+2) Apps Desktop (Chrome, Bruno, VS Code, Slack, Zoom, Snaps)
+3) Herramientas IA (Claude CLI/Desktop, OpenCode, Antigravity)
+4) Gaming & Extras (Heroic, Steam, Mesen, NetBird, Dual-boot, CoreCtrl)
+5) Todo paso a paso
+0) Volver / Salir
+────────────────────────────────────────────────
+EOF
+}
+
+main() {
+  echo -e "\n${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
+  echo -e "${C_CYAN}${C_BOLD}   Setup Base${C_RESET}"
+  echo -e "${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
+
+  local ran_any=0
+  while true; do
+    show_base_menu
+    read -r -p "Elegí una categoría: " selected
+    case "$selected" in
+      1)
+        start_sudo_keepalive
+        run_core_dev
+        ran_any=1
+        ;;
+      2)
+        start_sudo_keepalive
+        run_desktop_apps
+        ran_any=1
+        ;;
+      3)
+        start_sudo_keepalive
+        run_ai_tools
+        ran_any=1
+        ;;
+      4)
+        start_sudo_keepalive
+        run_gaming_extras
+        ran_any=1
+        ;;
+      5)
+        start_sudo_keepalive
+        run_core_dev
+        run_desktop_apps
+        run_ai_tools
+        run_gaming_extras
+        ran_any=1
+        break
+        ;;
+      0)
+        break
+        ;;
+      *)
+        log_warn "Opción inválida."
+        ;;
+    esac
+  done
+
+  if (( ran_any )); then
+    print_pending_notes
+    echo -e "\n${C_GREEN}${C_BOLD}✔ Setup base finalizado.${C_RESET}\n"
+  fi
 }
 
 main "$@"

@@ -22,6 +22,28 @@ log_info()    { echo -e "  ${C_BLUE}→${C_RESET}  $1"; }
 log_warn()    { echo -e "  ${C_YELLOW}⚠${C_RESET}  $1"; }
 log_error()   { echo -e "  ${C_RED}✖${C_RESET}  $1"; }
 
+declare -a PENDING_NOTES=()
+
+add_note() {
+  local note="$1"
+  local existing
+  for existing in "${PENDING_NOTES[@]+"${PENDING_NOTES[@]}"}"; do
+    [[ "$existing" == "$note" ]] && return
+  done
+  PENDING_NOTES+=("$note")
+}
+
+print_pending_notes() {
+  if [[ ${#PENDING_NOTES[@]} -eq 0 ]]; then
+    return
+  fi
+  echo -e "\n${C_YELLOW}${C_BOLD}── Próximos pasos manuales ──${C_RESET}"
+  local note
+  for note in "${PENDING_NOTES[@]}"; do
+    echo -e "  ${C_YELLOW}•${C_RESET}  $note"
+  done
+}
+
 restore_username_placeholders_in_file() {
   local file="$1"
   [[ -f "$file" ]] || return
@@ -305,6 +327,7 @@ install_terminal_stack() {
   if ask_yes_no "[TERMINAL] ¿Cambiar shell por defecto a zsh?" "Y"; then
     chsh -s "$(command -v zsh)"
     log_ok "Shell por defecto cambiado a zsh."
+    add_note "Cerrar y volver a abrir sesión para activar Zsh como shell por defecto"
   fi
 }
 
@@ -489,6 +512,7 @@ apply_gnome_base_config() {
 
   log_ok "dconf GNOME base aplicado."
   log_warn "Cerrá y volvé a abrir sesión para que los cambios de GNOME Shell surtan efecto."
+  add_note "Cerrar y volver a abrir sesión para que los cambios de GNOME Shell y extensiones surtan efecto"
 }
 
 apply_gnome_extensions_config() {
@@ -637,6 +661,7 @@ install_gnome_extensions() {
   done
 
   log_warn "Si alguna extensión no aparece activa, cerrá y volvé a abrir sesión."
+  add_note "Cerrar y volver a abrir sesión para que los cambios de GNOME Shell y extensiones surtan efecto"
 }
 
 main() {
@@ -654,6 +679,7 @@ main() {
   install_gnome_extensions "$profile_dir"
   apply_gnome_extensions_config "$profile_dir"
 
+  print_pending_notes
   echo -e "\n${C_GREEN}${C_BOLD}✔ Setup shell/UI finalizado.${C_RESET}\n"
 }
 
