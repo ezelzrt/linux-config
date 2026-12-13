@@ -664,6 +664,36 @@ install_gnome_extensions() {
   add_note "Cerrar y volver a abrir sesión para que los cambios de GNOME Shell y extensiones surtan efecto"
 }
 
+install_tela_icon_theme() {
+  log_section "[UI] Tema de íconos (Tela-blue)"
+
+  if ! can_apply_gnome_dconf; then
+    log_info "Entorno GNOME no detectado. Se omite instalación de tema de íconos."
+    return
+  fi
+
+  if [[ -d "$HOME/.local/share/icons/Tela-blue-dark" || -d "$HOME/.icons/Tela-blue-dark" || -d "/usr/share/icons/Tela-blue-dark" ]]; then
+    log_skip "Tela-blue-dark"
+    return
+  fi
+
+  if ! ask_yes_no "[UI] ¿Instalar tema de íconos Tela-blue (vinceliuice/Tela-icon-theme)?" "Y"; then
+    return
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d)"
+  log_info "Clonando Tela-icon-theme..."
+  if git clone --depth=1 https://github.com/vinceliuice/Tela-icon-theme.git "$tmp_dir/Tela-icon-theme"; then
+    log_info "Instalando variante blue en ~/.local/share/icons..."
+    "$tmp_dir/Tela-icon-theme/install.sh" blue
+    log_ok "Tela-blue instalado."
+  else
+    log_error "No se pudo clonar Tela-icon-theme."
+  fi
+  rm -rf "$tmp_dir"
+}
+
 main() {
   echo -e "\n${C_CYAN}${C_BOLD}════════════════════════════════════${C_RESET}"
   echo -e "${C_CYAN}${C_BOLD}   Setup Shell & UI${C_RESET}"
@@ -675,6 +705,7 @@ main() {
   install_terminal_stack
   apply_terminal_dotfiles "$profile_dir"
   apply_terminal_prompt_config "$profile_dir"
+  install_tela_icon_theme
   apply_gnome_base_config "$profile_dir"
   install_gnome_extensions "$profile_dir"
   apply_gnome_extensions_config "$profile_dir"
